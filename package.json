@@ -1,0 +1,14 @@
+{
+  "name": "typewriter-tracker",
+  "version": "1.0.0",
+  "description": "A cute desktop typewriter task tracker",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

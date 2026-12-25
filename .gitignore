@@ -1,0 +1,17 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+**/.DS_Store
+.vscode/
+.idea/
+*.log
+
+# Notion secrets - never commit these (the app reads a copy from several places)
+notion_config.json
+!notion_config.example.json
+
+# Dev -> installed-app hand-over file (holds a copy of your task list)
+import-state.json*
+
+# Ready-made app to attach to a GitHub release (not part of the source)
+release/

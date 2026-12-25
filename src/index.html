@@ -1,0 +1,1941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Typewriter Tracker</title>
+<style>
+  /* Pixelify Sans (SIL OFL 1.1, licence bundled alongside), stored locally so
+     the widget needs no network. Unlike a strict bitmap face its outlines are
+     not snapped to a coarse grid, so it stays legible at any size — no
+     device-pixel-multiple rule to obey. Cap height is 0.7em, so it reads
+     noticeably larger than the same px value in a typical pixel face. The
+     variable weight axis is bundled too, so bold is real rather than faked. */
+  @font-face {
+    font-family: 'Pixelify Sans';
+    src: url('pixelifysans.woff2') format('woff2');
+    font-weight: 400 700;
+    font-display: block;
+  }
+  :root {
+    --pixel-font: 'Pixelify Sans', 'Courier New', Courier, monospace;
+    --pixel-lg: 12px;   /* task text, draft line, topic names */
+    --pixel-sm: 8px;    /* chips and tags */
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    background: transparent !important;
+    background-color: transparent !important;
+    margin: 0;
+  }
+  #tw-stage {
+    position: relative;
+    width: 100vw;
+    max-width: 460px;
+    margin: 0 auto;
+    font-family: 'Courier New', Courier, monospace;
+    color: #2e2620;
+    user-select: none;
+    background: transparent;
+    padding-bottom: 6px;
+  }
+
+  /* the image sets the aspect ratio; everything else overlays it */
+  #tw {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background-image: url('typewriter.png');
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    cursor: grab;
+  }
+  #tw.dragging { cursor: grabbing; }
+
+  /* ---- task list overlay on the paper ---- */
+  /* cream panel covers the printed sample tasks so live tasks are clean */
+  #paper-cover {
+    position: absolute;
+    left: 19%; top: 13.5%;
+    width: 61.5%; height: 31%;
+    background: rgb(240,224,207);
+  }
+  #paper-area {
+    position: absolute;
+    left: 21%; top: 14%;
+    width: 60%; height: 31%;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    z-index: 2;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(125,32,24,0.5) transparent;
+  }
+  #paper-area::-webkit-scrollbar { width: 5px; }
+  #paper-area::-webkit-scrollbar-thumb { background: rgba(125,32,24,0.5); border-radius: 3px; }
+  #paper-area::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---- topic filter chips (sticky, above the list) ---- */
+  /* The chips scroll sideways, but the manage button is pinned outside that
+     scroller so it stays reachable however many topics there are. */
+  #topic-bar {
+    position: sticky; top: 0; z-index: 3;
+    flex: 0 0 auto;
+    display: flex; gap: 3px; align-items: center;
+    padding-bottom: 2px; margin-bottom: 1px;
+    background: rgb(240,224,207);
+    border-bottom: 1.5px solid rgba(125,32,24,0.35);
+  }
+  #topic-scroll {
+    flex: 1 1 auto; min-width: 0;
+    display: flex; gap: 3px; align-items: center;
+    overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  #topic-scroll::-webkit-scrollbar { display: none; }
+  #topic-manage {
+    flex: 0 0 auto;
+    margin-left: 1px;
+    box-shadow: -4px 0 4px rgb(240,224,207);
+  }
+  .topic-chip {
+    flex: 0 0 auto;
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-sm);
+    line-height: 1;
+    padding: 1px 4px;
+    border: 1.5px solid rgba(125,32,24,0.55);
+    border-radius: 6px;
+    background: transparent;
+    color: #7d2018;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .topic-chip:hover { background: rgba(184,50,39,0.12); }
+  .topic-chip.on { background: #b83227; border-color: #7d2018; color: #f6ecd8; }
+  .topic-chip.add { border-style: dashed; color: #a08c66; border-color: rgba(160,140,102,0.8); }
+
+  .task-row {
+    display: flex;
+    align-items: center;
+    gap: 2%;
+    padding: 1px 0;
+    line-height: 1.1;
+    border-bottom: 1.5px dotted rgba(150,130,95,0.5);
+    min-height: 0;
+  }
+  .task-row:last-child { border-bottom: none; }
+  /* Only a task appearing for the first time slides in. Every row used to carry
+     this, so each redraw replayed it across the whole list — the "blink". */
+  .task-row.is-new { animation: type-in 0.25s ease; }
+  @keyframes type-in {
+    from { opacity: 0; transform: translateX(-6px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+  .task-check {
+    flex: 0 0 auto;
+    width: 11px; height: 11px;
+    border: 1.5px solid #2e2620;
+    background: transparent;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; color: #b83227; font-weight: bold; line-height: 1;
+  }
+  .task-check:hover { background: rgba(184,50,39,0.12); }
+  .task-text {
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-lg); line-height: 1;
+    word-break: break-word; flex: 1;
+    cursor: text; border-bottom: 1px solid transparent;
+  }
+  .task-text:hover { border-bottom-color: rgba(125,32,24,0.4); }
+  .task-edit {
+    flex: 1; min-width: 0;
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-lg);
+    line-height: 1;
+    color: #2e2620; background: rgba(255,255,255,0.55);
+    border: none; border-bottom: 1.5px solid #b83227;
+    outline: none; padding: 0 2px;
+  }
+  .task-topic {
+    flex: 0 0 auto;
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-sm); line-height: 1;
+    padding: 1px 3px; border-radius: 5px;
+    border: 1px solid rgba(125,32,24,0.45);
+    background: rgba(184,50,39,0.10); color: #7d2018;
+    cursor: pointer; max-width: 32%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .task-topic.none { color: #b0a087; border-color: rgba(160,140,102,0.5); background: transparent; }
+  .task-topic:hover { background: rgba(184,50,39,0.2); }
+  /* ---- drag handle ---- */
+  /* Sits at the far left of a task or topic row. The asked-for Tibetan marks
+     are combining characters with no advance width, so they can't be a hover
+     target; this braille cell is the closest standalone dotted grip. */
+  .grip {
+    flex: 0 0 auto;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 10px; line-height: 1;
+    padding: 0 1px; margin-right: 1px;
+    color: #cbbca0;
+    cursor: grab;
+    user-select: none;
+  }
+  .grip:hover { color: #b83227; }
+  .row-dragging {
+    opacity: 0.75;
+    background: rgba(184,50,39,0.12);
+    outline: 1px dashed rgba(184,50,39,0.5);
+  }
+  body.is-dragging, body.is-dragging .grip { cursor: grabbing; }
+  /* nothing should start a text selection while a row is being dragged */
+  body.is-dragging * { user-select: none; }
+  .task-row.done .task-text {
+    text-decoration: line-through; text-decoration-color: #b83227;
+    text-decoration-thickness: 1.5px; color: #7a6a55;
+  }
+  .task-fade { animation: fade-out 0.55s ease forwards; }
+  @keyframes fade-out { 0%{opacity:1} 60%{opacity:1} to{opacity:0; transform:translateX(30px)} }
+  #empty-note {
+    font-size: clamp(10px,2.8vw,12px); color: #a08c66; font-style: italic;
+    text-align: center; padding-top: 4%;
+    display: none;
+  }
+  @media (prefers-reduced-motion: reduce) { .task-row { animation: none; } }
+
+  /* ---- the draft line: typing happens here, on the paper itself ---- */
+  /* Sticky to the bottom of the paper so it stays reachable as the list
+     scrolls, and opaque so rows scrolling under it stay hidden. */
+  #draft-row {
+    position: sticky; bottom: 0;
+    flex: 0 0 auto;
+    background: rgb(240,224,207);
+    border-bottom: none;
+    border-top: 1.5px dotted rgba(150,130,95,0.5);
+    animation: none;
+  }
+  #draft-row .draft-check {
+    border-style: dashed;
+    border-color: rgba(46,38,32,0.45);
+    cursor: text;
+  }
+  #task-input {
+    flex: 1; min-width: 0;
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-lg);
+    line-height: 1;
+    color: #2e2620;
+    background: transparent;
+    border: none; outline: none;
+    padding: 0 2px;
+    caret-color: #b83227;
+  }
+  #task-input::placeholder { color: #b3a184; font-style: italic; }
+
+  /* ---- clickable key zones over the image ---- */
+  #key-layer { position: absolute; inset: 0; }
+  .kz {
+    position: absolute;
+    cursor: pointer;
+    border-radius: 6px;
+    /* invisible until pressed */
+    background: transparent;
+  }
+  .kz.kz-down { background: rgba(255,255,255,0.35); }
+
+  /* ---- topic picker popup: styled as a sticky note ---- */
+  /* #topic-menu is the note itself (flat colour, gold edge, torn corner);
+     #topic-menu-body is the part that actually scrolls, so a long topic list
+     never stretches the note past a sensible size or distorts the corner. */
+  #topic-menu {
+    position: fixed; z-index: 300; display: none;
+    /* The menu is a sibling of #tw-stage rather than a child, so `inherit`
+       would land on the body's default serif — name the face here so the menu
+       reads like the task list it belongs to. */
+    font-family: var(--pixel-font);
+    color: #4a3d1a;
+    background: #fbe6a1; border: 2px solid #e0b23e; border-radius: 3px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(255,255,255,0.35);
+    padding: 5px 5px 20px; min-width: 130px; max-width: 215px;
+  }
+  /* the peeled-corner detail, cropped from the sticky note asset, pinned to
+     the note's actual bottom-right corner regardless of content height */
+  #topic-menu::after {
+    content: ''; position: absolute; right: 0; bottom: 0;
+    width: 26px; height: 26px;
+    background: url('sticky-fold.png') no-repeat; background-size: 100% 100%;
+    pointer-events: none;
+  }
+  #topic-menu-body {
+    max-height: 220px; overflow-y: auto;
+  }
+  /* thin gold scrollbar so overflowing topic lists still feel like the note,
+     not a browser chrome element */
+  #topic-menu-body::-webkit-scrollbar { width: 6px; }
+  #topic-menu-body::-webkit-scrollbar-thumb { background: rgba(198,150,40,0.55); border-radius: 3px; }
+  #topic-menu-body::-webkit-scrollbar-track { background: transparent; }
+  #topic-menu-body { scrollbar-width: thin; scrollbar-color: rgba(198,150,40,0.55) transparent; }
+  #topic-menu button {
+    display: block; width: 100%; text-align: left;
+    font-family: inherit; font-size: var(--pixel-lg); line-height: 1;
+    padding: 3px 7px;
+    background: none; border: none; color: #2e2620; cursor: pointer; border-radius: 3px;
+  }
+  #topic-menu button:hover { background: rgba(184,50,39,0.16); }
+  #topic-menu button.sel { color: #b83227; font-weight: bold; }
+  #topic-menu .sep { height: 1px; background: rgba(125,32,24,0.25); margin: 3px 2px; }
+  /* topic manage panel */
+  #topic-menu .tm-head {
+    font-size: var(--pixel-sm); color: #a08c66; letter-spacing: 1px;
+    text-transform: uppercase; padding: 3px 7px 4px;
+  }
+  #topic-menu .tm-row {
+    display: flex; align-items: center; gap: 2px;
+    padding: 2px 4px 2px 7px; border-radius: 3px;
+  }
+  #topic-menu .tm-row:hover { background: rgba(184,50,39,0.10); }
+  #topic-menu .tm-name {
+    flex: 1; font-size: var(--pixel-lg); line-height: 1; max-width: 80px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #topic-menu .tm-count { font-size: var(--pixel-sm); color: #a08c66; min-width: 10px; text-align: right; margin-right: 2px; }
+  #topic-menu .tm-row.idle .tm-name { color: #a08c66; }
+  /* the row icons stay in the fallback face — none of them exist in Pixelify
+     Sans, so they come from the system symbol fonts. 12px because the feathered
+     arrows are diagonal and detailed: any smaller and ➴ blurs into ✎. */
+  #topic-menu button.tm-act {
+    display: inline-block; width: auto; flex: 0 0 auto;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 12px; line-height: 1; padding: 1px 2px; color: #7d2018; border-radius: 3px;
+  }
+  #topic-menu button.tm-act:disabled { color: #d8c9a3; cursor: default; background: none; }
+  #topic-menu button.tm-act.armed { background: #b83227; color: #f6ecd8; font-weight: bold; }
+  #topic-menu button.tm-new { font-size: 11px; }
+  /* naming or renaming a topic types directly on the note */
+  #topic-menu .topic-input {
+    font-family: inherit; font-size: var(--pixel-lg); line-height: 1;
+    color: #4a3d1a; background: rgba(255,255,255,0.5);
+    border: none; border-bottom: 1.5px solid #c69628;
+    outline: none; padding: 1px 3px;
+    width: 100%; min-width: 0; flex: 1;
+    caret-color: #b83227;
+  }
+  #topic-menu .topic-input::placeholder { color: #b9a25c; font-style: italic; }
+  #topic-menu .topic-input.busy { color: #a08c66; font-style: italic; }
+  /* while an edit is saving to Notion the note is read-only */
+  #topic-menu-body.busy { pointer-events: none; opacity: 0.6; }
+  #topic-menu-body.busy .tm-head::after {
+    content: ' — saving…'; text-transform: none; letter-spacing: 0;
+  }
+
+  #hist-bar {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 11px; color: #7a6a4d; padding: 2px 14px 10px;
+  }
+  .link-btn {
+    background: none; border: none; font-family: inherit; font-size: 11px;
+    color: #7d2018; cursor: pointer; text-decoration: underline; padding: 2px;
+  }
+  #sync-note { font-size: 10px; color: #a08c66; font-style: italic; }
+
+  /* ---- history panel ---- */
+  #history-panel {
+    position: absolute; left: 50%; top: 12%; transform: translateX(-50%);
+    width: 78%; max-height: 62%; overflow-y: auto;
+    background: #efe7d3; border: 3px solid #241f1d; border-radius: 6px;
+    padding: 14px 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    display: none; z-index: 50;
+  }
+  #history-panel h3 { margin: 0 0 4px; font-size: 14px; color: #7d2018; letter-spacing: 1px; }
+  #history-panel .streak { font-size: 11px; color: #7a6a4d; margin-bottom: 10px; }
+  .hist-day { margin-bottom: 10px; }
+  .hist-date {
+    font-size: 11px; font-weight: bold; color: #b83227;
+    border-bottom: 1px dashed #cfc1a0; padding-bottom: 2px; margin-bottom: 3px;
+  }
+  .hist-item {
+    font-family: var(--pixel-font);
+    font-size: var(--pixel-lg); line-height: 1.1;
+    padding: 1px 0 1px 4px; color: #2e2620;
+  }
+  /* ✓ has no pixel glyph, so it comes from the fallback face */
+  .hist-item::before { content: "\2713 "; color: #b83227; font-family: 'Courier New', Courier, monospace; }
+  .hist-topic { color: #a08c66; font-size: var(--pixel-sm); }
+  .hist-added { color: #b9a98c; font-size: var(--pixel-sm); font-style: italic; }
+  #hist-close { position: absolute; top: 8px; right: 10px; }
+  #hist-empty { font-size: 12px; color: #a08c66; font-style: italic; }
+
+  #tw-toast {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    background: rgba(46,38,32,0.94); color: #f4ecd8; font-family: monospace;
+    font-size: 12px; padding: 8px 14px; border-radius: 6px; z-index: 200;
+    pointer-events: none; opacity: 0; transition: opacity 0.2s;
+    max-width: 300px; text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<div id="tw-stage">
+  <div id="tw">
+    <div id="paper-cover"></div>
+    <div id="paper-area">
+      <div id="topic-bar">
+        <div id="topic-scroll"></div>
+        <button id="topic-manage" class="topic-chip add" title="rename or delete topics">⋯</button>
+      </div>
+      <div id="task-list"></div>
+      <div id="empty-note"></div>
+      <!-- the live typing line: a task row that hasn't been committed yet -->
+      <div id="draft-row" class="task-row">
+        <div class="task-check draft-check" title="type a task, then press Enter"></div>
+        <input id="task-input" type="text" maxlength="80" placeholder="type a task…"
+               autocomplete="off" spellcheck="false" />
+      </div>
+    </div>
+    <div id="key-layer"></div>
+    <div id="history-panel">
+      <button class="link-btn" id="hist-close">close ✕</button>
+      <h3>Completed history</h3>
+      <div class="streak" id="hist-streak"></div>
+      <div id="hist-body"></div>
+    </div>
+  </div>
+
+  <div id="hist-bar">
+    <span><span id="done-count">0 completed all-time</span> <span id="sync-note"></span></span>
+    <span>
+      <button class="link-btn" id="view-hist">history</button>
+      <button class="link-btn" id="export-hist">export</button>
+    </span>
+  </div>
+</div>
+
+<div id="topic-menu"><div id="topic-menu-body"></div></div>
+
+<script>
+(function () {
+  const inTauri = !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  // v1 keys, read once to migrate the old split active/completed storage
+  const KEY_ACTIVE = 'tw:active';
+  const KEY_DONE = 'tw:completed';
+  // v2 keys
+  const KEY_TASKS = 'tw:tasks';
+  const KEY_TOPICS = 'tw:topics';
+  const KEY_GRAVE = 'tw:pending-deletes';
+  const KEY_BACKFILLED = 'tw:backfilled';
+  const KEY_ADDED_SENT = 'tw:added-backfilled';
+
+  // How often we pull changes made in Notion. Two API calls per pull, so this
+  // sits well inside Notion's rate limits; raise it if you want less chatter.
+  const POLL_MS = 25000;
+  const PUSH_DEBOUNCE = 1200;
+
+  const listEl = document.getElementById('task-list');
+  const emptyEl = document.getElementById('empty-note');
+  const topicBar = document.getElementById('topic-scroll');
+  const topicMenu = document.getElementById('topic-menu');       // the note frame: display/position/click-outside
+  const topicMenuBody = document.getElementById('topic-menu-body'); // the scrollable content inside it
+  const input = document.getElementById('task-input');
+  const doneCountEl = document.getElementById('done-count');
+  const syncNoteEl = document.getElementById('sync-note');
+  const histPanel = document.getElementById('history-panel');
+  const histBody = document.getElementById('hist-body');
+  const histStreak = document.getElementById('hist-streak');
+
+  // ---- state ----
+  // task: { id, notionId|null, text, topic|null, done, completedTs|null,
+  //         dirty, syncedEdit|null }
+  let tasks = [];
+  let topics = [];            // known topic names, widget + Notion union
+  let notionTopics = [];      // options Notion's Topic column currently offers
+  let pendingDeletes = [];    // notionIds whose archive call hasn't landed yet
+  let filter = null;          // null = all topics
+  let notionReady = false;    // schema checked and usable
+  let syncing = false;
+  let syncQueued = false;     // a sync was asked for while one was already running
+  let pulledOnce = false;     // we've seen Notion's side at least once this session
+  let legacyOrphanIds = new Set(); // pre-existing tasks still lacking a Notion page
+  let pushTimer = null;
+
+  const newId = () => Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  const norm = (s) => (s || '').trim().toLowerCase();
+
+  const store = {
+    async get(key) {
+      if (window.storage && window.storage.get) {
+        try { return await window.storage.get(key); } catch { return null; }
+      }
+      const v = localStorage.getItem(key);
+      return v == null ? null : { value: v };
+    },
+    async set(key, value) {
+      if (window.storage && window.storage.set) {
+        try { return await window.storage.set(key, value); } catch (e) { console.error(e); }
+      }
+      localStorage.setItem(key, value);
+    }
+  };
+  async function readJSON(key, fallback) {
+    try { const r = await store.get(key); return r ? JSON.parse(r.value) : fallback; }
+    catch { return fallback; }
+  }
+  async function save() {
+    try {
+      await Promise.all([
+        store.set(KEY_TASKS, JSON.stringify(tasks)),
+        store.set(KEY_TOPICS, JSON.stringify(topics)),
+        store.set(KEY_GRAVE, JSON.stringify(pendingDeletes))
+      ]);
+    } catch (e) { console.error(e); }
+  }
+
+  // Task ids start with the millisecond they were minted, so tasks that predate
+  // the "added" field can recover their own date without guessing. Anything
+  // older than that still gets filled in from Notion on the next pull.
+  function backfillCreated() {
+    tasks.forEach(t => {
+      if (t.createdTs != null) return;
+      const n = parseInt(String(t.id).split('-')[0], 10);
+      t.createdTs = (Number.isFinite(n) && n > 1e12) ? n : null;
+    });
+  }
+
+  // First launch of the installed app: its WebView storage is separate from the
+  // development build's, so take over the saved state that was handed across
+  // (task order, topic order, migration flags) before anything else is read.
+  // This must come before the v1 migration below, which would otherwise act on
+  // any stale v1 data and push it to Notion as new tasks.
+  async function importHandedOverState() {
+    if (!inTauri) return;
+    try {
+      const state = await getInvoke()('take_imported_state');
+      if (!state || typeof state !== 'object') return;
+      for (const [key, value] of Object.entries(state)) {
+        if (key.startsWith('tw:') && typeof value === 'string') await store.set(key, value);
+      }
+      console.log('[import] restored', Object.keys(state).join(', '));
+    } catch (e) { console.error('[import] failed:', e); }
+  }
+
+  async function load() {
+    if (!(await store.get(KEY_TASKS))) await importHandedOverState();
+    tasks = await readJSON(KEY_TASKS, null);
+    topics = await readJSON(KEY_TOPICS, []) || [];
+    pendingDeletes = await readJSON(KEY_GRAVE, []) || [];
+    if (tasks) { backfillCreated(); return; }
+    // ---- one-time migration from the v1 shape ----
+    const oldActive = await readJSON(KEY_ACTIVE, []) || [];
+    const oldDone = await readJSON(KEY_DONE, []) || [];
+    tasks = [];
+    oldActive.forEach(t => tasks.push({
+      id: t.id || newId(), notionId: null, text: t.text, topic: null,
+      done: false, completedTs: null, dirty: true, syncedEdit: null
+    }));
+    oldDone.forEach(c => tasks.push({
+      id: newId(), notionId: null, text: c.text, topic: null,
+      done: true, completedTs: c.ts, dirty: false, syncedEdit: null
+    }));
+    backfillCreated();
+    await save();
+  }
+
+  // ---- key layout as % positions matching the image ----
+  // Each row: y%, and keys with x% center. width/height in %.
+  const KW = 5.6, KH = 5.2; // clickable zone size (%)
+  const rows = [
+    { y: 65.4, keys: [['1','1'],['2','2'],['3','3'],['4','4'],['5','5'],['6','6'],['7','7'],['8','8'],['9','9'],['0','0'],['-','-'],['+','=']],
+      xs: [16.1,22.2,28.4,34.5,40.6,46.6,52.7,58.8,64.8,71.0,77.1,83.2] },
+    { y: 73.0, keys: [['tab','TAB'],['q','Q'],['w','W'],['e','E'],['r','R'],['t','T'],['y','Y'],['u','U'],['i','I'],['o','O'],['p','P'],['[','['],[']',']']],
+      xs: [13.5,20.5,26.5,32.5,38.5,44.5,50.5,56.5,62.5,68.5,74.5,80.5,86.0] },
+    { y: 77.8, keys: [['a','A'],['s','S'],['d','D'],['f','F'],['g','G'],['h','H'],['j','J'],['k','K'],['l','L'],[';',';'],["'","'"],['ret','←']],
+      xs: [17.0,23.0,29.0,35.0,41.1,47.1,53.1,59.2,65.2,71.0,76.5,83.5] },
+    { y: 84.9, keys: [['shift','SHIFT'],['z','Z'],['x','X'],['c','C'],['v','V'],['b','B'],['n','N'],['m','M'],[',',','],['.','.'],['/','/'],['shift','SHIFT']],
+      xs: [11.5,20.0,26.0,32.0,38.0,44.0,50.0,56.0,62.0,68.0,74.0,84.0] },
+    { y: 91.7, keys: [['space','']], xs: [50.0], w: 40 }
+  ];
+
+  const keyLayer = document.getElementById('key-layer');
+  rows.forEach(row => {
+    row.keys.forEach((k, i) => {
+      const [action] = k;
+      const zone = document.createElement('div');
+      zone.className = 'kz';
+      const wpct = row.w || KW;
+      zone.style.left = (row.xs[i] - wpct/2) + '%';
+      zone.style.top = (row.y - KH/2) + '%';
+      zone.style.width = wpct + '%';
+      zone.style.height = KH + '%';
+      zone.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+      zone.addEventListener('click', (e) => { e.stopPropagation(); pressKey(action, zone); });
+      keyLayer.appendChild(zone);
+    });
+  });
+
+  // The on-screen keys type into whatever field is live — the draft line on the
+  // paper, a task being edited, or a topic being named on the note — falling
+  // back to the draft line when nothing else has focus.
+  function activeField() {
+    const el = document.activeElement;
+    if (el && (el === input || el.classList.contains('task-edit') || el.classList.contains('topic-input'))) {
+      return el;
+    }
+    return input;
+  }
+  function pressKey(action, el) {
+    const isRet = action === 'ret';
+    playClick(isRet);
+    if (el) { el.classList.add('kz-down'); setTimeout(() => el.classList.remove('kz-down'), 100); }
+    const field = activeField();
+    if (action === 'tab' || action === 'shift') { field.focus(); return; }
+    const cap = field.maxLength > 0 ? field.maxLength : 80;
+    if (action === 'ret') {
+      // let each field's own Enter handler commit it, so the key behaves the
+      // same as pressing Return on a real keyboard
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return;
+    }
+    if (action === 'space') { if (field.value.length < cap) field.value += ' '; }
+    else if (action.length === 1) { if (field.value.length < cap) field.value += action; }
+    field.focus();
+  }
+
+  // ---- sounds ----
+  // (In the installed app sounds play natively — see "native playback" below;
+  // this Web Audio path is the fallback.)
+  // WKWebView (what Tauri uses on macOS) loses its audio output in ways it
+  // doesn't always admit to. After idling, sleep/wake, App Nap or an output
+  // device change, the context may (a) report a non-running state, (b) leave
+  // resume() pending forever, or (c) claim to be running while its clock has
+  // stopped. Restarting the app only "fixed" it by throwing the context away.
+  // So never trust it blindly: check it on every sound, and when in doubt build
+  // a fresh one. Normal typing pays nothing for this — the checks use timings
+  // we already have.
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let audioCtx = null;
+  let audioStale = false;          // a reason string once we've been away a while
+  let ensuring = null;             // shared by a burst of keystrokes: one rebuild, not many
+  let lastWall = 0, lastAudio = 0; // wall clock and audio clock at the last sound
+
+  // true if the promise settled in time, false if it rejected or just hung
+  const withTimeout = (p, ms) => Promise.race([
+    Promise.resolve(p).then(() => true, () => false),
+    new Promise(r => setTimeout(() => r(false), ms))
+  ]);
+
+  // The last few audio events, so a silent spell can be diagnosed afterwards
+  // instead of guessed at.
+  function audioLog(msg) {
+    try {
+      const log = JSON.parse(localStorage.getItem('tw:audio-log') || '[]');
+      log.push(new Date().toISOString().slice(5, 19) + ' ' + msg);
+      localStorage.setItem('tw:audio-log', JSON.stringify(log.slice(-30)));
+    } catch (e) {}
+  }
+
+  async function freshAudioCtx(reason) {
+    const old = audioCtx;
+    audioCtx = null; lastWall = 0;
+    if (old) withTimeout(old.close(), 300);   // let it go — never wait on a dead one
+    const ctx = new AC();
+    if (ctx.state !== 'running' && !(await withTimeout(ctx.resume(), 300))) {
+      audioLog('new context: resume() did not settle');
+    }
+    audioLog('rebuilt (' + reason + ') -> ' + ctx.state);
+    audioCtx = ctx;
+    return ctx;
+  }
+
+  async function checkAudioCtx() {
+    if (!audioCtx) return freshAudioCtx('first use');
+    if (audioCtx.state === 'closed') return freshAudioCtx('closed');
+    if (audioStale) { const why = audioStale; audioStale = false; return freshAudioCtx(why); }
+    if (audioCtx.state !== 'running') {
+      const was = audioCtx.state;   // 'suspended', or WebKit's own 'interrupted'
+      if (!(await withTimeout(audioCtx.resume(), 300))) return freshAudioCtx(was + ': resume() hung');
+      if (audioCtx.state !== 'running') return freshAudioCtx(was + ': still ' + audioCtx.state + ' after resume()');
+      lastWall = 0;   // its clock legitimately stood still while suspended
+      return audioCtx;
+    }
+    // Claims to be running — make sure its clock actually moved since last time.
+    if (lastWall) {
+      const wall = (performance.now() - lastWall) / 1000;
+      const heard = audioCtx.currentTime - lastAudio;
+      if (wall >= 1 && heard < wall * 0.25) {
+        return freshAudioCtx('frozen clock: ' + heard.toFixed(2) + 's in ' + wall.toFixed(1) + 's');
+      }
+    }
+    return audioCtx;
+  }
+
+  function ensureAudioCtx() {
+    if (!ensuring) ensuring = checkAudioCtx().finally(() => { ensuring = null; });
+    return ensuring;
+  }
+  function noteClock(ctx) { lastWall = performance.now(); lastAudio = ctx.currentTime; }
+
+  // Coming back after a while is exactly when the context is most likely dead,
+  // so start the next sound on a fresh one rather than finding out the hard way.
+  function markAudioStale(why) { if (audioCtx) audioStale = why; }
+  let awaySince = null;
+  const goneAway = () => { if (awaySince == null) awaySince = Date.now(); };
+  const cameBack = () => {
+    if (awaySince != null && Date.now() - awaySince > 60000) {
+      markAudioStale('back after ' + Math.round((Date.now() - awaySince) / 1000) + 's away');
+    }
+    awaySince = null;
+  };
+  window.addEventListener('blur', goneAway);
+  window.addEventListener('focus', cameBack);
+  document.addEventListener('visibilitychange', () => (document.hidden ? goneAway() : cameBack()));
+  // A long gap between heartbeats means the Mac slept or macOS napped the app.
+  let heartbeat = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    if (now - heartbeat > 30000) markAudioStale('heartbeat gap ' + Math.round((now - heartbeat) / 1000) + 's (sleep/nap)');
+    heartbeat = now;
+  }, 10000);
+
+  // The sounds themselves. Each builder draws one sound onto any context —
+  // the live one (fallback) or an offline one that renders it to a WAV.
+  function clickGraph(ctx, now, isReturn) {
+    const dur = 0.05;
+    const buffer = ctx.createBuffer(1, Math.round(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random()*2-1)*Math.pow(1-i/data.length,3);
+    const noise = ctx.createBufferSource(); noise.buffer = buffer;
+    const bp = ctx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1800; bp.Q.value=0.8;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.35, now); ng.gain.exponentialRampToValueAtTime(0.001, now+dur);
+    noise.connect(bp).connect(ng).connect(ctx.destination); noise.start(now); noise.stop(now+dur);
+    const osc = ctx.createOscillator(); osc.type='triangle';
+    osc.frequency.setValueAtTime(180, now); osc.frequency.exponentialRampToValueAtTime(90, now+0.04);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.18, now); og.gain.exponentialRampToValueAtTime(0.001, now+0.06);
+    osc.connect(og).connect(ctx.destination); osc.start(now); osc.stop(now+0.06);
+    if (isReturn) {
+      const ding = ctx.createOscillator(); ding.type='sine'; ding.frequency.value=1320;
+      const dg = ctx.createGain();
+      dg.gain.setValueAtTime(0.0001, now); dg.gain.exponentialRampToValueAtTime(0.25, now+0.01);
+      dg.gain.exponentialRampToValueAtTime(0.001, now+0.4);
+      ding.connect(dg).connect(ctx.destination); ding.start(now); ding.stop(now+0.4);
+    }
+  }
+  function winGraph(ctx, start) {
+    const notes = [523.25,659.25,783.99,1046.50];
+    notes.forEach((freq,i)=>{
+      const t=start+i*0.09; const osc=ctx.createOscillator(); osc.type='square';
+      osc.frequency.setValueAtTime(freq,t); const g=ctx.createGain();
+      g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.16,t+0.01);
+      g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
+      osc.connect(g).connect(ctx.destination); osc.start(t); osc.stop(t+0.2);
+    });
+    const sT=start+notes.length*0.09; const spark=ctx.createOscillator(); spark.type='triangle';
+    spark.frequency.setValueAtTime(1046.50,sT); spark.frequency.exponentialRampToValueAtTime(2093,sT+0.15);
+    const sg=ctx.createGain();
+    sg.gain.setValueAtTime(0.0001,sT); sg.gain.exponentialRampToValueAtTime(0.14,sT+0.02);
+    sg.gain.exponentialRampToValueAtTime(0.001,sT+0.35);
+    spark.connect(sg).connect(ctx.destination); spark.start(sT); spark.stop(sT+0.35);
+  }
+
+  // ---- native playback (the installed app) ----
+  // Even a brand-new Web Audio context stays silent once WKWebView's audio
+  // pipeline has died — the log showed fresh contexts reporting "running"
+  // while nothing came out, and only a restart helped. So in the app, sounds
+  // are rendered offline once at startup (no audio device involved), handed
+  // to the Rust side as WAVs, and played there with a fresh NSSound each time.
+  // Web Audio stays as the fallback (browser, or if anything here fails).
+  const SOUND_SET = {
+    click: { n: 8, len: 0.07, build: (c, t) => clickGraph(c, t, false) },  // fresh noise per variant
+    ret:   { n: 4, len: 0.42, build: (c, t) => clickGraph(c, t, true) },
+    win:   { n: 1, len: 0.75, build: (c, t) => winGraph(c, t) }
+  };
+  const nativeInvoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+  let nativeSounds = false;
+
+  function toWav(samples, rate) {
+    const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) out.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); out.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+    out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+    str(36, 'data'); out.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const v = Math.max(-1, Math.min(1, samples[i]));
+      out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    return Array.from(new Uint8Array(out.buffer));
+  }
+  function renderWav(len, build) {
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const rate = 44100;
+    const ctx = new OAC(1, Math.ceil(rate * len), rate);
+    build(ctx, 0);
+    return new Promise((resolve, reject) => {
+      ctx.oncomplete = e => resolve(e.renderedBuffer);
+      const p = ctx.startRendering();
+      if (p && p.then) p.then(resolve, reject);
+    }).then(buf => toWav(buf.getChannelData(0), rate));
+  }
+  async function prepareNativeSounds() {
+    if (!nativeInvoke) return;
+    try {
+      const sounds = {};
+      for (const [name, def] of Object.entries(SOUND_SET)) {
+        sounds[name] = await Promise.all(Array.from({ length: def.n }, () => renderWav(def.len, def.build)));
+      }
+      await nativeInvoke('register_sounds', { sounds });
+      nativeSounds = true;
+      audioLog('native sounds ready');
+    } catch (e) {
+      audioLog('native sounds unavailable: ' + String(e && e.message || e));
+    }
+  }
+  prepareNativeSounds();
+
+  async function playNative(name) {
+    if (!nativeSounds) return false;
+    try {
+      await nativeInvoke('play_sound', { name, variant: Math.floor(Math.random() * SOUND_SET[name].n) });
+      return true;
+    } catch (e) {
+      audioLog('native play failed (' + name + '): ' + String(e && e.message || e));
+      return false;
+    }
+  }
+
+  async function playClick(isReturn) {
+    if (await playNative(isReturn ? 'ret' : 'click')) return;
+    try {
+      const audioCtx = await ensureAudioCtx();
+      clickGraph(audioCtx, audioCtx.currentTime, isReturn);
+      noteClock(audioCtx);
+    } catch (e) {}
+  }
+  async function playWin() {
+    if (await playNative('win')) return;
+    try {
+      const audioCtx = await ensureAudioCtx();
+      winGraph(audioCtx, audioCtx.currentTime);
+      noteClock(audioCtx);
+    } catch (e) {}
+  }
+
+  // ---- topics ----
+  // The chip row is the union of: topics in use, topics Notion's Topic column
+  // offers, and whichever topic is being filtered on right now. A topic deleted
+  // in Notion that left nothing behind is dropped, so topics cannot only ever
+  // accumulate. This prunes only while Notion is answering — without it there is
+  // no authority on which topics still exist, and an empty topic the user just
+  // made by hand must not evaporate.
+  function knownTopics() {
+    const seen = new Set(topics.map(norm));
+    tasks.forEach(t => { if (t.topic && !seen.has(norm(t.topic))) { seen.add(norm(t.topic)); topics.push(t.topic); } });
+    if (!notionReady) return topics;
+    const inUse = new Set(tasks.filter(t => t.topic).map(t => norm(t.topic)));
+    const offered = new Set(notionTopics.map(norm));
+    topics = topics.filter(name =>
+      inUse.has(norm(name)) || offered.has(norm(name)) ||
+      (filter && norm(filter) === norm(name)));
+    return topics;
+  }
+  function addTopic(name) {
+    name = (name || '').trim();
+    if (!name) return null;
+    const hit = topics.find(t => norm(t) === norm(name));
+    if (hit) return hit;
+    topics.push(name);
+    return name;
+  }
+  function activeTasks() {
+    return tasks.filter(t => !t.done && (!filter || norm(t.topic) === norm(filter)));
+  }
+
+  function renderTopicBar() {
+    knownTopics();
+    topicBar.innerHTML = '';
+    // The manage button lives outside the scroller, so it only needs showing
+    // or hiding as topics come and go.
+    const manageBtn = document.getElementById('topic-manage');
+    manageBtn.style.display = topics.length ? '' : 'none';
+    const mk = (label, on, cls) => {
+      const b = document.createElement('button');
+      b.className = 'topic-chip' + (on ? ' on' : '') + (cls ? ' ' + cls : '');
+      b.textContent = label;
+      b.addEventListener('mousedown', e => e.stopPropagation());
+      return b;
+    };
+    const all = mk('all', filter === null);
+    all.addEventListener('click', () => { filter = null; render(); });
+    topicBar.appendChild(all);
+
+    topics.forEach(name => {
+      const count = tasks.filter(t => !t.done && norm(t.topic) === norm(name)).length;
+      const isFilter = filter !== null && norm(filter) === norm(name);
+      // Only topics with something still to do earn a chip, so the row stays
+      // short. This is presentation only: the topic itself is untouched —
+      // completed tasks keep it, it stays in the picker and the manage panel,
+      // and nothing changes in Notion. A topic being filtered on stays visible
+      // even at zero, otherwise there would be no way to switch back off it.
+      if (!count && !isFilter) return;
+      const chip = mk(name + (count ? ' ' + count : ''), isFilter);
+      chip.addEventListener('click', () => {
+        filter = (filter !== null && norm(filter) === norm(name)) ? null : name;
+        render();
+      });
+      chip.addEventListener('contextmenu', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const r = chip.getBoundingClientRect();
+        openManageTopics(r.left, r.bottom + 4);
+      });
+      topicBar.appendChild(chip);
+    });
+
+    const plus = mk('+', false, 'add');
+    plus.title = 'new topic';
+    // Opens the note with its new-topic line already live, so the typing
+    // happens on the note rather than anywhere below the typewriter.
+    plus.addEventListener('click', () => {
+      const r = plus.getBoundingClientRect();
+      openManageTopics(r.left, r.bottom + 4, { startNaming: true });
+    });
+    topicBar.appendChild(plus);
+  }
+
+  // A text field that lives on the sticky note itself. Enter commits, Escape
+  // abandons, and losing focus commits whatever is there — same bargain as
+  // editing a task on the paper.
+  let liveNoteInput = null;   // the note field currently being typed into, if any
+  function noteInput(value, placeholder, onCommit, onCancel) {
+    const box = document.createElement('input');
+    box.type = 'text'; box.className = 'topic-input'; box.maxLength = 40;
+    box.value = value || '';
+    if (placeholder) box.placeholder = placeholder;
+    box.autocomplete = 'off'; box.spellcheck = false;
+    let settled = false;
+    const finish = (commit) => {
+      if (settled) return;
+      settled = true;
+      if (liveNoteInput && liveNoteInput.box === box) liveNoteInput = null;
+      const v = box.value.trim();
+      if (commit) {
+        // Committing a topic edit can take a few seconds, and a field that
+        // looks untouched invites typing into it — so show that it's working.
+        box.disabled = true; box.classList.add('busy');
+        onCommit(v);
+      } else if (onCancel) onCancel();
+    };
+    box.addEventListener('mousedown', e => e.stopPropagation());
+    box.addEventListener('click', e => e.stopPropagation());
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { if (e.isTrusted) playClick(true); finish(true); }
+      else if (e.key === 'Escape') { finish(false); }
+      else if (e.isTrusted && (e.key.length === 1 || e.key === 'Backspace')) playClick(false);
+    });
+    box.addEventListener('blur', () => finish(true));
+    liveNoteInput = { box, settle: finish };
+    return box;
+  }
+
+  // Put a button/name back where a field was, without redrawing the note. The
+  // field is usually wider than what it replaces, so on its own the note would
+  // shrink and slide the controls sideways between mouse-down and mouse-up of the
+  // very click that took focus away — and that click would then miss its target.
+  // Holding the width until the note is next redrawn keeps everything under the
+  // cursor where it was.
+  function restoreInPlace(box, original) {
+    if (!box.isConnected) return;
+    topicMenu.style.minWidth = topicMenu.offsetWidth + 'px';
+    box.replaceWith(original);
+  }
+
+  // While a topic edit is talking to Notion the note is read-only, so a second
+  // edit can't start and then be wiped by the redraw that follows the first.
+  let topicBusyCount = 0;
+  function setTopicBusy(on) {
+    topicBusyCount += on ? 1 : -1;
+    topicMenuBody.classList.toggle('busy', topicBusyCount > 0);
+  }
+  // Which of the two note layouts is showing — a finished edit may only redraw
+  // the panel it started in, and only if the note is still open.
+  let menuMode = null;   // 'manage' | 'picker'
+  function refreshManagePanel() {
+    if (menuMode === 'manage' && manageMenuPos && topicMenu.style.display === 'block') {
+      openManageTopics(manageMenuPos.x, manageMenuPos.y);
+    }
+  }
+
+  // Why a topic name can't be used, or null if it's fine. Notion refuses commas
+  // in select options outright (HTTP 400), so catching it here gives a clear
+  // message instead of an edit that silently never reaches the table.
+  function topicNameProblem(name) {
+    if (name.includes(',')) return 'Topic names can’t contain commas';
+    return null;
+  }
+  // A readable reason out of a failed Notion call, instead of blaming the network.
+  function reasonOf(e) {
+    const s = String(e);
+    const m = s.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (m) return m[1];
+    if (/request failed/.test(s)) return 'Notion unreachable';
+    return s.replace(/^Error:\s*/, '').slice(0, 80);
+  }
+
+  // Shared by the picker and the manage panel: turn a row into a naming field.
+  async function commitNewTopic(name) {
+    name = (name || '').trim();
+    if (!name) return null;
+    const problem = topicNameProblem(name);
+    if (problem) { toast(problem); return null; }
+    let t = null;
+    setTopicBusy(true);
+    try {
+      await holdSync(async () => {
+        t = addTopic(name);
+        if (!t) return;
+        // Register it in Notion straight away, so an empty topic is a real shared
+        // topic rather than something only this widget believes in.
+        if (notionReady) {
+          try {
+            const r = await getInvoke()('notion_add_topic', { name: t });
+            notionTopics = r.topics || notionTopics;
+          } catch (e) { console.error('[notion] add topic failed:', e); }
+        }
+        await save();
+      });
+    } finally { setTopicBusy(false); }
+    return t;
+  }
+
+  function openTopicMenu(task, x, y) {
+    menuMode = 'picker';
+    topicMenu.style.minWidth = '';
+    knownTopics();
+    topicMenuBody.innerHTML = '';
+    const pick = (label, value, sel) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      if (sel) b.className = 'sel';
+      b.addEventListener('mousedown', e => e.stopPropagation());
+      b.addEventListener('click', () => { closeTopicMenu(); setTopic(task, value); });
+      topicMenuBody.appendChild(b);
+    };
+    pick('— no topic —', null, !task.topic);
+    topics.forEach(name => pick(name, name, task.topic && norm(task.topic) === norm(name)));
+    const sep = document.createElement('div'); sep.className = 'sep'; topicMenuBody.appendChild(sep);
+    const nb = document.createElement('button');
+    nb.textContent = '+ new topic…';
+    nb.addEventListener('mousedown', e => e.stopPropagation());
+    nb.addEventListener('click', () => {
+      // type the name right here on the note, then tag the task with it
+      const box = noteInput('', 'name + Enter', async (name) => {
+        // empty (focus moved on to another entry): back to the button, picker stays open
+        if (!name) { restoreInPlace(box, nb); return; }
+        const t = await commitNewTopic(name);
+        if (!t) { restoreInPlace(box, nb); return; }
+        closeTopicMenu();
+        setTopic(task, t);
+      }, () => restoreInPlace(box, nb));
+      nb.replaceWith(box);
+      box.focus();
+    });
+    topicMenuBody.appendChild(nb);
+    if (topics.length) {
+      const mb = document.createElement('button');
+      mb.textContent = '✎ edit topics…';
+      mb.addEventListener('mousedown', e => e.stopPropagation());
+      mb.addEventListener('click', () => { closeTopicMenu(); openManageTopics(x, y); });
+      topicMenuBody.appendChild(mb);
+    }
+    showMenuAt(x, y);
+  }
+
+  function showMenuAt(x, y) {
+    topicMenu.style.display = 'block';
+    const w = topicMenu.offsetWidth, h = topicMenu.offsetHeight;
+    topicMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+    topicMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
+  }
+
+  // Rename / delete panel for the topics themselves.
+  let manageMenuPos = null; // last open position, so a reorder can refresh in place
+  function openManageTopics(x, y, opts) {
+    menuMode = 'manage';
+    topicMenu.style.minWidth = '';
+    manageMenuPos = { x, y };
+    knownTopics();
+    topicMenuBody.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'tm-head'; head.textContent = 'Topics';
+    topicMenuBody.appendChild(head);
+
+    topics.forEach((name, i) => {
+      const count = tasks.filter(t => t.topic && norm(t.topic) === norm(name)).length;
+      const active = tasks.filter(t => !t.done && t.topic && norm(t.topic) === norm(name)).length;
+      const row = document.createElement('div');
+      // Greyed out means "no active tasks", which is why it has no chip up top.
+      row.className = 'tm-row' + (active ? '' : ' idle');
+      row.dataset.topic = name;   // survives the name being swapped for an input
+      const grip = document.createElement('div');
+      grip.className = 'grip'; grip.textContent = '⠿';
+      grip.title = 'drag to reorder';
+      const nm = document.createElement('span');
+      nm.className = 'tm-name'; nm.textContent = name;
+      nm.title = active
+        ? name + ' — ' + active + ' active'
+        : name + ' — nothing active, so it is hidden from the chips';
+      const ct = document.createElement('span');
+      ct.className = 'tm-count'; ct.textContent = count || '';
+      const ren = document.createElement('button');
+      ren.className = 'tm-act'; ren.textContent = '✎'; ren.title = 'rename';
+      // Rename in place on the note: the name becomes an editable field, and
+      // the panel redraws itself afterwards so you can keep working.
+      ren.addEventListener('click', () => {
+        const box = noteInput(name, '', async (next) => {
+          // Unchanged or emptied: nothing to save. Put the name back in place
+          // instead of redrawing the panel — a redraw replaces the very button the
+          // user is part-way through clicking (say, another topic's pencil) and
+          // the click is lost.
+          if (!next || next === name) { restoreInPlace(box, nm); return; }
+          await renameTopic(name, next);
+          refreshManagePanel();
+        }, () => restoreInPlace(box, nm));
+        nm.replaceWith(box);
+        box.focus(); box.select();
+      });
+      const del = document.createElement('button');
+      del.className = 'tm-act del'; del.textContent = '✕';
+      del.title = count ? 'delete, and untag ' + count + ' task' + (count > 1 ? 's' : '') : 'delete';
+      // Deleting a topic that is still in use asks twice, since it silently
+      // untags real tasks; an unused one goes on the first click.
+      let armed = false;
+      del.addEventListener('click', () => {
+        if (count && !armed) {
+          armed = true; del.textContent = 'sure?'; del.classList.add('armed');
+          return;
+        }
+        closeTopicMenu(); deleteTopic(name);
+      });
+      [nm, ct, ren, del].forEach(el => el.addEventListener('mousedown', e => e.stopPropagation()));
+      row.appendChild(grip); row.appendChild(nm); row.appendChild(ct);
+      row.appendChild(ren); row.appendChild(del);
+      topicMenuBody.appendChild(row);
+    });
+
+    const sep = document.createElement('div'); sep.className = 'sep'; topicMenuBody.appendChild(sep);
+    const nb = document.createElement('button');
+    nb.className = 'tm-new'; nb.textContent = '+ new topic…';
+    nb.addEventListener('mousedown', e => e.stopPropagation());
+    const startNaming = (fromChip) => {
+      const box = noteInput('', 'name + Enter', async (name) => {
+        // Nothing typed means focus simply moved on — to a pencil, a ✕, anywhere
+        // else on the note. Put the button back and leave the note open; closing
+        // it here is what made clicking a pencil right after the "+" chip dismiss
+        // the whole note (and swallow the click).
+        if (!name) { restoreInPlace(box, nb); return; }
+        const t = await commitNewTopic(name);
+        if (!t) { restoreInPlace(box, nb); return; }   // refused, e.g. a comma
+        filter = t; render(); queuePush();
+        closeTopicMenu();
+      }, () => {
+        // Escape. Opened straight from the "+" chip there is nothing else to show,
+        // so close; opened from the note's own button, just put the button back.
+        if (fromChip) closeTopicMenu(); else restoreInPlace(box, nb);
+      });
+      nb.replaceWith(box);
+      box.focus();
+    };
+    nb.addEventListener('click', () => startNaming(false));
+    topicMenuBody.appendChild(nb);
+    showMenuAt(x, y);
+    // the topic bar's "+" opens straight into naming
+    if (opts && opts.startNaming) startNaming(true);
+  }
+
+  // Order is local to the widget — Notion has no custom row order to write to,
+  // so neither of these ever touches it.
+  function applyTopicOrder(orderedNames) {
+    const seen = new Set(orderedNames.map(norm));
+    // keep anything the panel wasn't showing, appended in its existing order
+    const rest = topics.filter(t => !seen.has(norm(t)));
+    topics = orderedNames.concat(rest);
+    save();
+    render();
+  }
+
+  async function renameTopic(oldName, newName) {
+    newName = (newName || '').trim();
+    if (!newName || newName === oldName) return;
+    const problem = topicNameProblem(newName);
+    if (problem) { toast(problem); return; }
+    // Another topic already using the name is a clash; this topic's own name
+    // differing only in capitals is not, it's the whole point of the edit.
+    if (topics.some(t => norm(t) === norm(newName) && norm(t) !== norm(oldName))) {
+      toast('"' + newName + '" already exists'); return;
+    }
+    setTopicBusy(true);
+    try {
+      const ok = await holdSync(async () => {
+        // Notion first: if it refuses, the widget keeps the old name rather than
+        // drifting out of step with the table.
+        if (notionReady) {
+          try {
+            const r = await getInvoke()('notion_rename_topic', { oldName, newName });
+            notionTopics = r.topics || notionTopics;
+          } catch (e) {
+            console.error('[notion] rename failed:', e);
+            toast('Rename failed — ' + reasonOf(e));
+            return false;
+          }
+        }
+        const seen = new Set();
+        topics = topics.map(t => norm(t) === norm(oldName) ? newName : t)
+          .filter(t => !seen.has(norm(t)) && seen.add(norm(t)));
+        tasks.forEach(t => {
+          if (t.topic && norm(t.topic) === norm(oldName)) {
+            t.topic = newName;
+            // with no Notion to have done it already, the new name still has to go up
+            if (!notionReady) t.dirty = true;
+          }
+        });
+        if (filter && norm(filter) === norm(oldName)) filter = newName;
+        await save(); render();
+        return true;
+      });
+      if (!ok) return;
+      if (!notionReady) queuePush();
+      toast('Renamed to "' + newName + '"');
+    } finally { setTopicBusy(false); }
+  }
+
+  async function deleteTopic(name) {
+    setTopicBusy(true);
+    try {
+      const res = await holdSync(async () => {
+        const used = tasks.filter(t => t.topic && norm(t.topic) === norm(name));
+        if (notionReady) {
+          try {
+            const r = await getInvoke()('notion_delete_topic', { name });
+            notionTopics = r.topics || [];
+          } catch (e) {
+            console.error('[notion] topic delete failed:', e);
+            toast('Delete failed — ' + reasonOf(e));
+            return null;
+          }
+        }
+        topics = topics.filter(t => norm(t) !== norm(name));
+        // Dropping the option in Notion already cleared it from those rows, so the
+        // local copies only need marking dirty when there is no Notion to do it.
+        used.forEach(t => { t.topic = null; if (!notionReady) t.dirty = true; });
+        if (filter && norm(filter) === norm(name)) filter = null;
+        await save(); render();
+        return used.length;
+      });
+      if (res === null) return;
+      if (!notionReady) queuePush();
+      toast(res
+        ? 'Deleted — ' + res + ' task' + (res > 1 ? 's' : '') + ' untagged'
+        : 'Deleted "' + name + '"');
+    } finally { setTopicBusy(false); }
+  }
+
+  function closeTopicMenu() {
+    // A field still open on the note is committed rather than dropped: some
+    // engines don't fire blur when the element it lives in gets hidden, which
+    // made "click away" lose the edit in some places and save it in others.
+    if (liveNoteInput) liveNoteInput.settle(true);
+    topicMenu.style.display = 'none';
+  }
+  window.addEventListener('mousedown', (e) => {
+    if (topicMenu.style.display === 'block' && !topicMenu.contains(e.target)) closeTopicMenu();
+  });
+
+  // ---- render ----
+  let seenIds = null;          // every task id drawn so far this session
+  let renderDeferred = false;  // a sync wanted to redraw while a task was being edited
+  // Everything render() actually draws. A sync only redraws when this changes —
+  // most polls find nothing new and shouldn't touch the screen at all.
+  function viewKey() {
+    return JSON.stringify([filter, topics, notionTopics,
+      tasks.map(t => [t.id, t.text, t.topic, t.done, t.createdTs])]);
+  }
+
+  function render() {
+    renderDeferred = false;
+    const firstRender = seenIds === null;
+    if (firstRender) seenIds = new Set();
+    renderTopicBar();
+    const visible = activeTasks();
+    listEl.innerHTML = '';
+    // With the draft line always on the paper, an empty list only needs a note
+    // when a filter is hiding things; otherwise the draft placeholder says it.
+    emptyEl.style.display = (!visible.length && filter) ? 'block' : 'none';
+    emptyEl.textContent = filter ? 'nothing in "' + filter + '" yet' : '';
+    input.placeholder = filter ? 'type a task in ' + filter + '…' : 'type a task…';
+
+    visible.forEach((task, vi) => {
+      const row = document.createElement('div');
+      row.className = 'task-row'; row.dataset.id = task.id;
+      if (!seenIds.has(task.id)) {
+        seenIds.add(task.id);
+        if (!firstRender) row.classList.add('is-new');
+      }
+
+      const check = document.createElement('div');
+      check.className = 'task-check'; check.title = 'tick off';
+      check.addEventListener('mousedown', e => e.stopPropagation());
+      check.addEventListener('click', (e) => { e.stopPropagation(); completeTask(task.id, row); });
+
+      const text = document.createElement('div');
+      text.className = 'task-text'; text.textContent = task.text;
+      // Kept in the tooltip rather than on the row: the list is deliberately
+      // tight, and a date column would cost roughly a task's worth of height.
+      text.title = (task.createdTs ? 'added ' + fmtDate(task.createdTs) + ' — ' : '')
+        + 'click to edit';
+      text.addEventListener('mousedown', e => e.stopPropagation());
+      text.addEventListener('click', (e) => { e.stopPropagation(); startEdit(task, row, text); });
+
+      const tag = document.createElement('button');
+      tag.className = 'task-topic' + (task.topic ? '' : ' none');
+      tag.textContent = task.topic || '+';
+      tag.title = task.topic ? 'topic: ' + task.topic : 'set a topic';
+      tag.addEventListener('mousedown', e => e.stopPropagation());
+      tag.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const r = tag.getBoundingClientRect();
+        openTopicMenu(task, r.left, r.bottom + 4);
+      });
+
+      // Grab handle at the far left. Dragging only moves a task among its
+      // currently visible siblings — within the active topic filter, if one is
+      // set — never past whatever that filter is hiding.
+      const grip = document.createElement('div');
+      grip.className = 'grip'; grip.textContent = '⠿';
+      grip.title = 'drag to reorder';
+
+      row.appendChild(grip); row.appendChild(check); row.appendChild(text); row.appendChild(tag);
+      listEl.appendChild(row);
+    });
+    doneCountEl.textContent = tasks.filter(t => t.done).length + ' completed all-time';
+  }
+
+  // ---- editing ----
+  function startEdit(task, row, textEl) {
+    if (row.querySelector('.task-edit')) return;
+    const box = document.createElement('input');
+    box.type = 'text'; box.className = 'task-edit'; box.maxLength = 80;
+    box.value = task.text;
+    let settled = false;
+    const apply = (commit) => {
+      const next = box.value.trim();
+      box.replaceWith(textEl);
+      if (!commit) return;
+      if (!next) { deleteTask(task); return; }
+      if (next === task.text) return;
+      task.text = next; task.dirty = true;
+      textEl.textContent = next;
+      save(); queuePush();
+    };
+    const finish = (commit) => {
+      if (settled) return;
+      settled = true;
+      apply(commit);
+      // a sync that arrived mid-edit held back its redraw; show it now
+      if (renderDeferred) render();
+    };
+    box.addEventListener('mousedown', e => e.stopPropagation());
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { if (e.isTrusted) playClick(true); finish(true); }
+      else if (e.key === 'Escape') { finish(false); }
+      else if (e.isTrusted && (e.key.length === 1 || e.key === 'Backspace')) { playClick(false); }
+    });
+    box.addEventListener('blur', () => finish(true));
+    textEl.replaceWith(box);
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  }
+
+  function setTopic(task, topic) {
+    task.topic = topic || null;
+    task.dirty = true;
+    if (topic) addTopic(topic);
+    save(); render(); queuePush();
+  }
+
+  function deleteTask(task) {
+    const i = tasks.indexOf(task);
+    if (i !== -1) tasks.splice(i, 1);
+    if (task.notionId) pendingDeletes.push(task.notionId);
+    save(); render(); queuePush();
+  }
+
+  // Task order lives only in the underlying `tasks` array's own ordering —
+  // activeTasks() is a filter() over it, and filter() preserves source order,
+  // so moving a task here is exactly what moves it in the rendered list.
+  // This is local-only by design: Notion's API has no custom row order to
+  // write to, so order never gets marked dirty and never triggers a sync.
+  // Rewrite the order of just the dragged (visible) tasks, dropping them back
+  // into the same slots they already occupied in the full list. Anything the
+  // current topic filter is hiding therefore stays exactly where it was.
+  function applyTaskOrder(orderedIds) {
+    const wanted = new Set(orderedIds);
+    const slots = [];
+    tasks.forEach((t, i) => { if (wanted.has(t.id)) slots.push(i); });
+    if (slots.length !== orderedIds.length) return;
+    const byId = new Map(tasks.map(t => [t.id, t]));
+    orderedIds.forEach((id, k) => { tasks[slots[k]] = byId.get(id); });
+    save();
+    render();
+  }
+
+  // ---- drag to reorder ----
+  // Pointer-driven rather than HTML5 drag-and-drop: these lists live inside a
+  // frameless always-on-top window whose own body is draggable, and native DnD
+  // fights that. Rows are reordered in the DOM live as you move, then the final
+  // order is read back off the DOM once on release.
+  function nearestScroller(el) {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const oy = getComputedStyle(n).overflowY;
+      if (oy === 'auto' || oy === 'scroll') return n;
+    }
+    return null;
+  }
+  function enableDragSort(container, itemSelector, keyOf, onReorder) {
+    container.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      const grip = e.target.closest('.grip');
+      if (!grip || !container.contains(grip)) return;
+      const item = grip.closest(itemSelector);
+      if (!item) return;
+      // stop the window-drag gesture and any text selection
+      e.preventDefault();
+      e.stopPropagation();
+
+      const before = [...container.querySelectorAll(itemSelector)].map(keyOf);
+      const scroller = nearestScroller(container);
+      item.classList.add('row-dragging');
+      document.body.classList.add('is-dragging');
+
+      const onMove = (ev) => {
+        const y = ev.clientY;
+        for (const other of container.querySelectorAll(itemSelector)) {
+          if (other === item) continue;
+          const r = other.getBoundingClientRect();
+          const mid = r.top + r.height / 2;
+          const itemIsAfter =
+            other.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING;
+          if (y < mid && itemIsAfter) { container.insertBefore(item, other); break; }
+          if (y > mid && !itemIsAfter) { container.insertBefore(item, other.nextSibling); break; }
+        }
+        // nudge the list along when dragging against either edge
+        if (scroller) {
+          const sr = scroller.getBoundingClientRect();
+          if (y < sr.top + 10) scroller.scrollTop -= 5;
+          else if (y > sr.bottom - 10) scroller.scrollTop += 5;
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        item.classList.remove('row-dragging');
+        document.body.classList.remove('is-dragging');
+        const after = [...container.querySelectorAll(itemSelector)].map(keyOf);
+        // a plain click on the handle shouldn't churn state
+        if (after.some((k, i) => k !== before[i])) onReorder(after);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  }
+
+  // ---- tasks ----
+  async function addTask(text) {
+    text = text.trim(); if (!text) return;
+    // "buy milk #errands" sets the topic inline
+    let topic = filter;
+    const hash = text.match(/\s#([^\s#]+)$/);
+    // a tag Notion would refuse (a comma) stays part of the task text instead
+    if (hash && !topicNameProblem(hash[1])) { topic = addTopic(hash[1]); text = text.slice(0, hash.index).trim(); }
+    if (!text) return;
+    tasks.push({
+      id: newId(), notionId: null, text, topic: topic || null,
+      done: false, completedTs: null, createdTs: Date.now(),
+      dirty: true, syncedEdit: null
+    });
+    await save(); render(); queuePush();
+  }
+
+  async function completeTask(id, row) {
+    const task = tasks.find(t => t.id === id);
+    if (!task || task.done) return;
+    playWin();
+    const check = row.querySelector('.task-check');
+    if (check) check.textContent = '✓';
+    row.classList.add('done'); row.classList.add('task-fade');
+    task.done = true;
+    task.completedTs = Date.now();
+    task.dirty = true;
+    await save();
+    setTimeout(render, 560);
+    doneCountEl.textContent = tasks.filter(t => t.done).length + ' completed all-time';
+    queuePush();
+  }
+
+  // ---- Notion two-way sync ----
+  function getInvoke() {
+    if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) return window.__TAURI__.core.invoke;
+    if (window.__TAURI__ && window.__TAURI__.invoke) return window.__TAURI__.invoke;
+    if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) return window.__TAURI_INTERNALS__.invoke;
+    return null;
+  }
+  function setSyncNote(msg) { syncNoteEl.textContent = msg ? '· ' + msg : ''; }
+
+  // Redraw the list, unless that would destroy a task being edited in place;
+  // then the redraw waits until the edit finishes.
+  function renderWhenFree() {
+    if (listEl.querySelector('.task-edit')) renderDeferred = true;
+    else render();
+  }
+
+  async function initNotion() {
+    if (!inTauri) return;
+    const invoke = getInvoke();
+    if (!invoke) { console.error('[notion] no invoke bridge'); return; }
+    // Sync isn't set up: nothing to keep trying for.
+    if (await connectNotion(invoke) === 'off') return;
+
+    // Until the first connection succeeds, each of these tries again, so the
+    // app catches up by itself if it was opened without internet.
+    const tick = (reason) => notionReady ? syncNow(reason) : connectNotion(invoke);
+    setInterval(() => tick('poll'), POLL_MS);
+    window.addEventListener('focus', () => tick('focus'));
+    window.addEventListener('online', () => tick('online'));
+    // the window being revealed again doesn't always come with a focus event
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) tick('visible');
+    });
+  }
+
+  let connecting = false;
+  async function connectNotion(invoke) {
+    if (connecting || notionReady) return;
+    connecting = true;
+    try {
+      // The legacy Done backfill is a one-time migration — see the Rust side.
+      const needsBackfill = localStorage.getItem(KEY_BACKFILLED) !== '1';
+      const res = await invoke('notion_ensure_schema', { backfill: needsBackfill });
+      localStorage.setItem(KEY_BACKFILLED, '1');
+      notionTopics = res.topics || [];
+      notionTopics.forEach(addTopic);
+      notionReady = true;
+
+      // Rows that synced before the Added column existed have nothing in it.
+      // Mark them once so the normal push fills the column in; after that the
+      // date rides along with every ordinary write.
+      if (localStorage.getItem(KEY_ADDED_SENT) !== '1') {
+        let pending = 0;
+        tasks.forEach(t => { if (t.notionId && t.createdTs) { t.dirty = true; pending++; } });
+        localStorage.setItem(KEY_ADDED_SENT, '1');
+        if (pending) console.log('[notion] filling Added on ' + pending + ' existing rows');
+      }
+
+      await save();
+      renderWhenFree();
+      await syncNow('startup');
+    } catch (e) {
+      console.error('[notion] setup failed:', e);
+      // Not set up is a choice, not a fault — sync is optional.
+      if (/disabled|no config|token not set/.test(String(e))) { setSyncNote('notion off'); return 'off'; }
+      setSyncNote('offline — saved locally');
+    } finally {
+      connecting = false;
+    }
+  }
+
+  function queuePush() {
+    if (!notionReady) return;
+    clearTimeout(pushTimer);
+    // Push only — no pull. Sending your own edit shouldn't queue behind a full
+    // download of the table.
+    pushTimer = setTimeout(() => pushNow('local edit'), PUSH_DEBOUNCE);
+  }
+
+  const isoOf = (ts) => ts ? new Date(ts).toISOString() : null;
+  const msOf = (iso) => { const n = iso ? Date.parse(iso) : NaN; return isNaN(n) ? null : n; };
+  const minuteOf = (ms) => ms == null ? null : Math.floor(ms / 60000);
+
+  // Only one exchange with Notion at a time. Anything asked for while busy is
+  // remembered and run straight afterwards — dropping it used to strand a local
+  // edit until the next poll, which looked exactly like "it stopped syncing".
+  // Topic edits (rename / delete / add) talk to Notion for seconds at a time —
+  // a rename moves its rows one by one. If a routine sync lands in the middle it
+  // reads Notion's half-finished state, which is what used to leave a renamed
+  // topic listed twice. So these edits take the same lock the syncs use: a sync
+  // already running finishes first, and new ones wait until the edit is done.
+  let syncWaiters = [];
+  const wakeSyncWaiters = () => { const w = syncWaiters; syncWaiters = []; w.forEach(r => r()); };
+  async function holdSync(job) {
+    while (syncing) await new Promise(r => syncWaiters.push(r));
+    syncing = true;
+    try { return await job(); }
+    finally {
+      syncing = false;
+      wakeSyncWaiters();
+      if (syncQueued) { syncQueued = false; setTimeout(() => syncNow('queued'), 0); }
+    }
+  }
+
+  async function runExclusive(job, reason) {
+    if (!notionReady) return;
+    if (syncing) { syncQueued = true; return; }
+    const invoke = getInvoke();
+    if (!invoke) return;
+    syncing = true;
+    const before = viewKey();
+    // Only admit to syncing if it's taking a while — a quick background poll
+    // shouldn't make the footer flicker every 25 seconds.
+    const slowNote = setTimeout(() => setSyncNote('syncing…'), 800);
+    try {
+      await job(invoke);
+      await save();
+      if (viewKey() !== before) renderWhenFree();
+      setSyncNote('synced');
+    } catch (e) {
+      console.error('[notion] sync failed (' + reason + '):', e);
+      setSyncNote('offline — saved locally');
+    } finally {
+      clearTimeout(slowNote);
+      syncing = false;
+      wakeSyncWaiters();
+      if (syncQueued) { syncQueued = false; setTimeout(() => syncNow('queued'), 0); }
+    }
+  }
+
+  // Deletions go before any pull, or the row we just archived comes back down
+  // as a "new" remote task and gets recreated locally.
+  async function flushDeletes(invoke) {
+    while (pendingDeletes.length) {
+      await invoke('notion_archive_task', { pageId: pendingDeletes[0] });
+      pendingDeletes.shift();
+    }
+  }
+
+  async function pushChanges(invoke) {
+    // The task can be edited again while its last edit is still on its way. It
+    // only counts as sent if it still says what was sent; otherwise the next
+    // pull would put the older wording back over the newer one.
+    const contentOf = (t) => JSON.stringify([t.text, t.topic, t.done, t.completedTs]);
+    for (const t of tasks) {
+      const sent = contentOf(t);
+      if (!t.notionId) {
+        // A task carried over from the old storage format waits for one pull,
+        // so adoptOrphans can match it to its existing row instead of making a
+        // second one. Anything typed since is new by definition — push it now.
+        if (legacyOrphanIds.has(t.id) && !pulledOnce) continue;
+        const r = await invoke('notion_create_task', {
+          text: t.text, topic: t.topic, done: !!t.done,
+          completed: isoOf(t.completedTs), added: isoOf(t.createdTs)
+        });
+        t.notionId = r.notionId; t.syncedEdit = r.lastEdited; t.dirty = contentOf(t) !== sent;
+        legacyOrphanIds.delete(t.id);
+      } else if (t.dirty) {
+        const r = await invoke('notion_update_task', {
+          pageId: t.notionId, text: t.text, topic: t.topic,
+          done: !!t.done, completed: isoOf(t.completedTs), added: isoOf(t.createdTs)
+        });
+        t.syncedEdit = r.lastEdited; t.dirty = contentOf(t) !== sent;
+      }
+    }
+  }
+
+  // Send local work up without waiting on a download of the whole table.
+  function pushNow(reason) {
+    return runExclusive(async (invoke) => {
+      await flushDeletes(invoke);
+      await pushChanges(invoke);
+    }, reason);
+  }
+
+  // Full exchange: take Notion's side first, then send ours.
+  function syncNow(reason) {
+    return runExclusive(async (invoke) => {
+      await flushDeletes(invoke);
+      const res = await invoke('notion_list_tasks');
+      // refresh the known topic list every pull, so options added or deleted in
+      // Notion's Topic column reach the chips without needing a restart
+      if (Array.isArray(res.topics)) {
+        notionTopics = res.topics;
+        notionTopics.forEach(addTopic);
+      }
+      mergeRemote(res.tasks || []);
+      pulledOnce = true;
+      await pushChanges(invoke);
+    }, reason);
+  }
+
+  // A local task with no notionId has never been pushed — either it was just
+  // typed, or it came from the old one-way sync which kept no page id. Before
+  // creating anything in Notion we try to marry each one to an existing row, so
+  // history written by the old sync is adopted rather than duplicated.
+  //
+  // This runs on every merge rather than once behind a flag: a one-shot pass
+  // that fires at a bad moment (empty pull, sync error) would lose the chance
+  // to adopt forever and duplicate the whole history.
+  function adoptOrphans(remote) {
+    const claimed = new Set(tasks.map(t => t.notionId).filter(Boolean));
+    // Only tasks carried over from before this session are candidates. A task
+    // typed just now must get its own row even if its wording happens to match
+    // something already in the table — silently merging it into that row would
+    // read as "my new task never synced".
+    const orphans = tasks.filter(t => !t.notionId && legacyOrphanIds.has(t.id));
+    if (!orphans.length) return;
+
+    const takes = (t, r) => {
+      t.notionId = r.notionId; t.syncedEdit = r.lastEdited; t.dirty = false;
+      claimed.add(r.notionId);
+      legacyOrphanIds.delete(t.id);
+    };
+    // A candidate must be unclaimed, share the text, and agree on done-ness —
+    // an active task never adopts a completed row.
+    const candidates = (t) => remote.filter(r =>
+      !claimed.has(r.notionId) &&
+      norm(r.text) === norm(t.text) &&
+      !!r.done === !!t.done);
+
+    // pass 1: same text, same state, same completion minute
+    orphans.forEach(t => {
+      if (t.notionId) return;
+      const hit = candidates(t).find(r =>
+        minuteOf(msOf(r.completed)) === minuteOf(t.completedTs));
+      if (hit) takes(t, hit);
+    });
+    // pass 2: same text and state, and exactly one row carries it, so there is
+    // no ambiguity about which row is meant
+    orphans.forEach(t => {
+      if (t.notionId) return;
+      const hits = candidates(t);
+      if (hits.length === 1) takes(t, hits[0]);
+    });
+  }
+
+  function mergeRemote(remote) {
+    adoptOrphans(remote);
+    const byId = new Map();
+    tasks.forEach(t => { if (t.notionId) byId.set(t.notionId, t); });
+    const remoteIds = new Set();
+
+    remote.forEach(r => {
+      remoteIds.add(r.notionId);
+      const local = byId.get(r.notionId);
+      if (!local) {
+        // Created in Notion since the last pull. A row with no title yet is
+        // someone mid-typing (or a stray blank row) — leave it until it's named.
+        if (!r.text.trim()) return;
+        tasks.push({
+          id: newId(), notionId: r.notionId, text: r.text, topic: r.topic || null,
+          done: !!r.done, completedTs: msOf(r.completed),
+          createdTs: msOf(r.added),
+          dirty: false, syncedEdit: r.lastEdited
+        });
+        if (r.topic) addTopic(r.topic);
+        return;
+      }
+      // Learn the added-date for anything that predates the field. Done outside
+      // the change check below so it fills in without counting as an edit.
+      if (local.createdTs == null && r.added) local.createdTs = msOf(r.added);
+
+      // A local edit waiting to be pushed wins; otherwise Notion is the truth.
+      if (local.dirty) return;
+
+      // Compare the values themselves rather than last_edited_time: Notion only
+      // reports that to the minute, so an edit made in Notion within the same
+      // minute as our own last write carries an identical timestamp and would
+      // otherwise be skipped entirely.
+      const unchanged =
+        r.text === local.text &&
+        (r.topic || null) === (local.topic || null) &&
+        !!r.done === !!local.done;
+      if (unchanged) { local.syncedEdit = r.lastEdited; return; }
+
+      local.text = r.text;
+      local.topic = r.topic || null;
+      local.done = !!r.done;
+      local.completedTs = r.done ? (msOf(r.completed) || local.completedTs || Date.now()) : null;
+      local.syncedEdit = r.lastEdited;
+      // Reopened in Notion but the old Completed date is still sitting there —
+      // push once to clear it so the row doesn't read as both open and finished.
+      if (!r.done && r.completed) local.dirty = true;
+      if (r.topic) addTopic(r.topic);
+    });
+
+    // rows deleted or archived in Notion disappear here too
+    tasks = tasks.filter(t => !t.notionId || remoteIds.has(t.notionId) || t.dirty);
+  }
+
+  // ---- history + export ----
+  function completedTasks() {
+    return tasks.filter(t => t.done).sort((a, b) => (a.completedTs || 0) - (b.completedTs || 0));
+  }
+  function dayKey(ts) {
+    return new Date(ts || Date.now()).toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+  }
+  function fmtDate(ts) {
+    if (!ts) return '';
+    return new Date(ts).toLocaleDateString(undefined, { day:'numeric', month:'short', year:'numeric' });
+  }
+  function computeStreak() {
+    const done = completedTasks();
+    if (!done.length) return 0;
+    const days = new Set(done.map(c => new Date(c.completedTs || Date.now()).toDateString()));
+    let s=0; const cur=new Date();
+    while (days.has(cur.toDateString())) { s++; cur.setDate(cur.getDate()-1); }
+    return s;
+  }
+  function groupByDay() {
+    const groups={};
+    completedTasks().forEach(c=>{(groups[dayKey(c.completedTs)] ||= []).push(c);});
+    const keys=Object.keys(groups).sort((a,b)=>
+      new Date(groups[b][0].completedTs||0)-new Date(groups[a][0].completedTs||0));
+    return { groups, keys };
+  }
+  function renderHistory() {
+    const done = completedTasks();
+    if (!done.length) {
+      histBody.innerHTML = '<p id="hist-empty">Nothing ticked off yet.</p>'; histStreak.textContent=''; return;
+    }
+    const streak = computeStreak();
+    histStreak.textContent = done.length + ' tasks done  -  ' + (streak>0? streak+'-day streak!':'no active streak');
+    const { groups, keys } = groupByDay();
+    histBody.innerHTML='';
+    keys.forEach(k=>{
+      const wrap=document.createElement('div'); wrap.className='hist-day';
+      const date=document.createElement('div'); date.className='hist-date'; date.textContent=k; wrap.appendChild(date);
+      groups[k].slice().reverse().forEach(c=>{
+        const item=document.createElement('div'); item.className='hist-item'; item.textContent=c.text;
+        if (c.topic) {
+          const tp=document.createElement('span'); tp.className='hist-topic'; tp.textContent='  #'+c.topic;
+          item.appendChild(tp);
+        }
+        if (c.createdTs) {
+          const ad=document.createElement('span'); ad.className='hist-added';
+          ad.textContent = '  added ' + fmtDate(c.createdTs);
+          item.appendChild(ad);
+        }
+        wrap.appendChild(item);
+      });
+      histBody.appendChild(wrap);
+    });
+  }
+  function buildMarkdown() {
+    const { groups, keys } = groupByDay();
+    let md='# Completed tasks\n\n';
+    keys.forEach(k=>{
+      md+='## '+k+'\n';
+      groups[k].slice().reverse().forEach(c=>{
+        md+='- [x] '+c.text+(c.topic?' #'+c.topic.replace(/\s+/g,'-'):'')+'\n';
+      });
+      md+='\n';
+    });
+    return md;
+  }
+  async function copyText(text) {
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+    try {
+      const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select(); const ok=document.execCommand('copy'); document.body.removeChild(ta); return ok;
+    } catch (e) { return false; }
+  }
+  async function exportMarkdown() {
+    if (!completedTasks().length) { toast('No completed tasks to export yet.'); return; }
+    const md=buildMarkdown(); const ok=await copyText(md);
+    toast(ok ? 'Copied! Paste into Notion or Obsidian.' : 'Copy failed — try again.');
+  }
+
+  function toast(msg) {
+    let t=document.getElementById('tw-toast');
+    if (!t) { t=document.createElement('div'); t.id='tw-toast'; document.body.appendChild(t); }
+    t.textContent=msg; t.style.opacity='1'; clearTimeout(t._timer);
+    t._timer=setTimeout(()=>{t.style.opacity='0';},2200);
+  }
+
+  // ---- events ----
+  function submitInput() {
+    addTask(input.value); input.value = '';
+  }
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { if (e.isTrusted) playClick(true); submitInput(); }
+    else if (e.key === 'Escape') { input.value = ''; }
+    else if (e.isTrusted && (e.key.length === 1 || e.key === 'Backspace')) { playClick(false); }
+  });
+  input.addEventListener('mousedown', e => e.stopPropagation());
+  // clicking blank paper, or anywhere on the draft line, puts the cursor back
+  // on the draft line — existing task rows keep their own click behaviour
+  document.getElementById('paper-area').addEventListener('click', (e) => {
+    if (e.target === input) return;
+    if (e.target.closest('#topic-bar, #task-list, button')) return;
+    input.focus();
+  });
+  document.getElementById('draft-row').addEventListener('mousedown', e => e.stopPropagation());
+  // Both containers persist for the life of the app, so one delegated listener
+  // each covers every row that gets rendered into them later.
+  enableDragSort(listEl, '.task-row', el => el.dataset.id, applyTaskOrder);
+  enableDragSort(topicMenuBody, '.tm-row', el => el.dataset.topic, applyTopicOrder);
+  document.getElementById('view-hist').addEventListener('click', () => { renderHistory(); histPanel.style.display='block'; });
+  document.getElementById('hist-close').addEventListener('click', () => { histPanel.style.display='none'; });
+  document.getElementById('export-hist').addEventListener('click', exportMarkdown);
+  const manageBtn = document.getElementById('topic-manage');
+  manageBtn.addEventListener('mousedown', e => e.stopPropagation());
+  manageBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = manageBtn.getBoundingClientRect();
+    openManageTopics(Math.min(r.left, window.innerWidth - 150), r.bottom + 4);
+  });
+
+  // ---- dragging (whole image moves the window) ----
+  const tw = document.getElementById('tw');
+  if (inTauri) {
+    // Force a transparent window background (macOS otherwise paints black).
+    (async () => {
+      try {
+        const w = window.__TAURI__.window.getCurrentWindow();
+        if (w.setBackgroundColor) {
+          await w.setBackgroundColor({ red: 0, green: 0, blue: 0, alpha: 0 });
+        }
+      } catch (e) { console.error('set bg failed', e); }
+    })();
+
+    async function startDrag(e) {
+      if (e.button !== 0) return;
+      if (e.target.closest('.kz, .task-check, .task-text, .task-edit, .task-topic, .grip, #draft-row, #topic-bar, #topic-menu, #history-panel, button, input, a')) return;
+      tw.classList.add('dragging');
+      try { await window.__TAURI__.window.getCurrentWindow().startDragging(); } catch (err) { console.error(err); }
+    }
+    tw.addEventListener('mousedown', startDrag);
+    window.addEventListener('mouseup', () => tw.classList.remove('dragging'));
+
+    // minimise button (subtle)
+    const b=document.createElement('button');
+    b.textContent='–'; b.title='minimise';
+    b.style.cssText='position:fixed;top:8px;right:10px;z-index:120;width:20px;height:20px;border:none;'+
+      'border-radius:50%;background:rgba(150,150,150,0.55);color:#fff;font-family:monospace;'+
+      'font-size:12px;line-height:1;cursor:pointer;padding:0;';
+    b.addEventListener('click', async (e)=>{ e.stopPropagation();
+      try { await window.__TAURI__.window.getCurrentWindow().minimize(); } catch(err){ console.error(err); } });
+    document.body.appendChild(b);
+  }
+
+  load().then(() => {
+    // Whatever is already sitting here without a Notion page predates this
+    // session; only those may be matched to existing rows rather than created.
+    legacyOrphanIds = new Set(tasks.filter(t => !t.notionId).map(t => t.id));
+    render(); input.focus(); initNotion();
+  });
+})();
+</script>
+</body>
+</html>

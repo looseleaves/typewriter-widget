@@ -1,0 +1,5 @@
+{
+  "enabled": false,
+  "notion_token": "PASTE_your_integration_token_here",
+  "database_id": "PASTE_the_32_character_database_id_here"
+}

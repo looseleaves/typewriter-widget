@@ -1,0 +1,26 @@
+[package]
+name = "typewriter-tracker"
+version = "1.0.0"
+description = "A cute desktop typewriter task tracker"
+authors = ["Lucy"]
+edition = "2021"
+
+[lib]
+name = "typewriter_tracker_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+
+# The Dock icon and native sounds (set_dock_icon and native_sound in lib.rs). These are the
+# same crates, at the same versions, that Tauri's window layer already builds.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder", "NSSound"] }
