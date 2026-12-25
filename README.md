@@ -243,7 +243,8 @@ uneven.
 Some glyphs aren't in the font — the ✓ tick, the ✎ ✕ ⋯ icons and the ⠿ drag
 handle — so those fall back to Courier automatically.
 
-Inspired by Tina Huang.
+Inspired by [Tina Huang](https://www.youtube.com/@TinaHuang1) and her video
+[Learn 10X Faster In 10 Minutes](https://youtu.be/sbmP6i-MChk).
 
 The typewriter, sticky-note and app-icon artwork was generated with ChatGPT.
 
